@@ -2,15 +2,19 @@ diff --git a/boards/lilygo-t-embed-cc1101/lilygo-t-embed-cc1101.ini b/boards/lil
 index 02b192c..0000000 100644
 --- a/boards/lilygo-t-embed-cc1101/lilygo-t-embed-cc1101.ini
 +++ b/boards/lilygo-t-embed-cc1101/lilygo-t-embed-cc1101.ini
-@@ -3,6 +3,11 @@
+@@ -3,6 +3,15 @@
  board = lilygo-t-embed-cc1101
  board_build.arduino.memory_type = qio_opi
  board_build.partitions = custom_16Mb.csv
 +; IDFM: the PRIM API only accepts TLS 1.3, absent from the prebuilt Arduino libs: rebuild them
-+; with it (pioarduino HybridCompile, starts from the libs' own sdkconfig).
++; with it (pioarduino HybridCompile, starts from the libs' own sdkconfig). mbedTLS default
++; allocator: its ~16 KB record buffers go to PSRAM instead of the fragmented internal RAM.
++; Must be identical to scripts/tls13libs/platformio.ini (the platform compares a hash).
 +custom_sdkconfig =
 +	CONFIG_MBEDTLS_SSL_PROTO_TLS1_3=y
 +	CONFIG_FMB_MASTER_MAX_API_BLOCKING_TIME_MS=10000
++	'# CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC is not set'
++	CONFIG_MBEDTLS_DEFAULT_MEM_ALLOC=y
  build_src_filter =${env.build_src_filter} +<../boards/lilygo-t-embed-cc1101>
  build_flags =
  	${env.build_flags}

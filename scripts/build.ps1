@@ -59,6 +59,8 @@ $env:PATH = "$shim;" + (Join-Path $ToolsDir 'python\tools\Scripts') + ';' + $env
 # Same block for the platform's penv\Scripts\esptool.exe (bootloader/firmware .bin generation):
 # this post script runs it through the penv Python. Appended to Bruce's own extra_scripts.
 $env:PLATFORMIO_EXTRA_SCRIPTS = 'post:' + (Join-Path $PSScriptRoot 'pio_esptool_shim.py')
+# cmd.exe 8191-char limit (ldgen of the TLS 1.3 libraries): long commands run without cmd /C.
+$env:PLATFORMIO_EXTRA_SCRIPTS += "`npost:" + (Join-Path $PSScriptRoot 'pio_longcmd_shim.py')
 
 # Bruce's patch.py weakens a symbol of libnet80211.a via `pio pkg exec`. If that call failed,
 # the original is left renamed to .old with the ".patched" flag set: redo it with objcopy.
@@ -100,20 +102,35 @@ Get-ChildItem (Join-Path $Root 'patches') -Filter *.patch -ErrorAction SilentlyC
 # 3. Arduino-ESP32 libraries with TLS 1.3 (the PRIM API refuses TLS 1.2): rebuilt once by a
 # separate project, see scripts\tls13libs\platformio.ini.
 if (-not $Monitor) {
-    $libsSdk = Join-Path $env:PLATFORMIO_CORE_DIR 'packages\framework-arduinoespressif32-libs\esp32s3\sdkconfig'
+    $libsChip = Join-Path $env:PLATFORMIO_CORE_DIR 'packages\framework-arduinoespressif32-libs\esp32s3'
     $libsPrj = Join-Path $ToolsDir 'tls13libs'
-    $hasTls13 = { (Test-Path $libsSdk) -and (Select-String -Path $libsSdk -Pattern '^CONFIG_MBEDTLS_SSL_PROTO_TLS1_3=y' -Quiet) }
+    # Stamp written by tls13libs\restore_options.py once the nested mbedTLS libraries (fix_libs.py)
+    # and the prebuilt components' options are installed: the platform's HybridCompile alone
+    # leaves the old mbedTLS libraries and drops the Arduino TinyUSB / camera / Matter options.
+    # build.ps1 then appends the custom_sdkconfig it was built with: changing that setting rebuilds.
+    $stamp = Join-Path $libsChip 'idfm_tls13.stamp'
+    $iniSrc = Get-Content -Raw (Join-Path $PSScriptRoot 'tls13libs\platformio.ini')
+    $sdkSig = 'custom_sdkconfig: ' + ([regex]::Match($iniSrc, '(?m)^custom_sdkconfig =\r?\n((?:\t.*\r?\n?)+)').Groups[1].Value -replace '\r', '').Trim()
+    $hasTls13 = { (Test-Path $stamp) -and ((Get-Content -Raw $stamp) -replace '\r', '').Contains($sdkSig) }
     if (-not (& $hasTls13)) {
         Write-Host '==> Rebuilding the Arduino-ESP32 libraries with TLS 1.3 (once, long)'
+        # Without sdkconfig.defaults the platform redoes the HybridCompile (a previous incomplete
+        # attempt may have left the libraries half replaced).
+        Remove-Item (Join-Path $libsPrj 'sdkconfig.defaults') -Force -ErrorAction SilentlyContinue
+        Remove-Item $stamp, (Join-Path $libsChip 'idfm_mbedtls.copied') -Force -ErrorAction SilentlyContinue
         New-Item -ItemType Directory -Force (Join-Path $libsPrj 'src') | Out-Null
         Copy-Item (Join-Path $PSScriptRoot 'tls13libs\src\main.cpp') (Join-Path $libsPrj 'src') -Force
+        Copy-Item (Join-Path $PSScriptRoot 'tls13libs\fix_libs.py') $libsPrj -Force
         $ini = (Get-Content -Raw (Join-Path $PSScriptRoot 'tls13libs\platformio.ini')).Replace('__BRUCE__', $Bruce.Replace('\', '/'))
         [IO.File]::WriteAllText((Join-Path $libsPrj 'platformio.ini'), $ini, (New-Object Text.UTF8Encoding $false))
         $ErrorActionPreference = 'Continue'
         # The platform ends with a child `pio.exe run` (blocked here): only the copied libraries matter.
         & $Py -m platformio run -d $libsPrj -e tls13libs
+        # Memory type: board_build.arduino.memory_type of scripts\tls13libs\platformio.ini
+        & $Py -I (Join-Path $PSScriptRoot 'tls13libs\restore_options.py') $libsChip 'qio_opi'
         $ErrorActionPreference = 'Stop'
-        if (-not (& $hasTls13)) { throw 'TLS 1.3 libraries were not installed (see the output above).' }
+        if (-not (Test-Path $stamp)) { throw 'TLS 1.3 libraries were not installed (see the output above).' }
+        Add-Content -Encoding utf8 $stamp $sdkSig
     }
     # Bruce's env has the same custom_sdkconfig (patches\0004): with this file (hash of it) the
     # platform keeps the rebuilt libraries instead of reinstalling or recompiling them.

@@ -3,29 +3,46 @@
 _Dernière mise à jour : 2026-12-28_
 
 **En bref** : les 5 modes (RER, métro, Transilien, tram, bus) sont validés dans le simulateur
-avec l'API réelle. Firmware flashé sur le T-Embed le 2026-12-28 (branche `verify-and-test-t`) :
-menus, démos et bouton retour OK, mais **les données en direct échouent sur l'appareil**.
+avec l'API réelle, et **les données en direct fonctionnent sur le T-Embed depuis le 2026-12-28**
+(validé par l'utilisateur, branche `verify-and-test-t` fusionnée dans `main`).
 
-### ⚠ En cours (2026-12-28) : TLS 1.3 obligatoire pour PRIM
-- Diagnostic (logs série) : `prim.iledefrance-mobilites.fr` (Cloudflare) **n'accepte que TLS 1.3**
-  (vérifié depuis le PC : toute négociation TLS 1.2 → alerte « protocol version »). Le mbedTLS des
-  bibliothèques Arduino-ESP32 précompilées de Bruce n'a que TLS 1.2 → « Connexion PRIM echouee
-  (-1) », erreur mbedTLS -30592. Le simulateur marche car le PC négocie TLS 1.3.
-- Solution choisie par l'utilisateur : recompiler ces bibliothèques avec
-  `CONFIG_MBEDTLS_SSL_PROTO_TLS1_3=y` (pioarduino « HybridCompile », `custom_sdkconfig`).
-  Mise en place : `scripts/tls13libs/` (projet séparé lancé par `build.ps1` tant que les
-  bibliothèques installées n'ont pas TLS 1.3) + `patches/0004` (même `custom_sdkconfig` côté Bruce,
-  pour que la plateforme garde ces bibliothèques). PlatformIO figé en 6.1.19 (`setup.ps1`).
-- **Pas encore abouti** : 4 tentatives, chaque échec corrigé (SCons en conflit → PlatformIO
-  6.1.19 ; filtre de sources de Bruce → projet séparé ; `esp-modbus` récent → réglage
-  `CONFIG_FMB_MASTER_MAX_API_BLOCKING_TIME_MS=10000`). La 5e tentative a été interrompue. Il peut
-  rester d'autres composants récents à régler de la même façon (lire l'erreur, ajouter le réglage
-  dans **les deux** `custom_sdkconfig`, identiques au caractère près).
-- Ensuite : vérifier la taille (app ≤ 4,44 Mo), flasher, tester RER B Châtelet avec les logs série
-  (`[idfm]` : code HTTP, erreur TLS, mémoire libre). Plan B si l'échec persiste : wolfSSL dans
-  l'app, ou relais TLS (voir l'historique de la décision dans ce fichier).
-- Lignes manquantes sur l'appareil : envoyer le référentiel dans LittleFS avec
-  `scripts/upload_webui.py <IP>` (WebUI de Bruce démarré, PC sur le même réseau que le module).
+### Données en direct sur l'appareil (réglé le 2026-12-28)
+- `prim.iledefrance-mobilites.fr` (Cloudflare) **n'accepte que TLS 1.3**, absent du mbedTLS des
+  bibliothèques Arduino-ESP32 précompilées de Bruce (erreur -30592). Solution : recompiler ces
+  bibliothèques avec `CONFIG_MBEDTLS_SSL_PROTO_TLS1_3=y` (pioarduino « HybridCompile »,
+  `custom_sdkconfig`) : projet séparé `scripts/tls13libs/` lancé par `build.ps1` + même
+  `custom_sdkconfig` côté Bruce (`patches/0004`), **identiques au caractère près** (la plateforme
+  compare un hash). PlatformIO figé en 6.1.19 (`setup.ps1`).
+- Réglages de `custom_sdkconfig` et pourquoi :
+  - `CONFIG_FMB_MASTER_MAX_API_BLOCKING_TIME_MS=10000` : `esp-modbus` récent ne compile pas sans.
+  - `CONFIG_MBEDTLS_DEFAULT_MEM_ALLOC=y` (+ `INTERNAL_MEM_ALLOC` désactivé, ligne entre `'…'` sinon
+    l'ini la prend pour un commentaire) : mbedTLS était forcé en RAM interne (~74 Ko libres, bloc max
+    31 Ko sous Bruce) → `-32512 SSL - Memory allocation failed` ; ses tampons ~16 Ko vont en PSRAM.
+- Défauts de la plateforme contournés par nos scripts :
+  - « The command line is too long » (ldgen, limite 8191 car. de `cmd /C`) →
+    `scripts/pio_longcmd_shim.py` lance les commandes trop longues sans `cmd`.
+  - Seuls les `.a` au 1er niveau de `esp-idf/<composant>/` sont copiés : les vraies bibliothèques
+    mbedTLS (`mbedtls/mbedtls/library`, `3rdparty`) restaient en TLS 1.2 →
+    `scripts/tls13libs/fix_libs.py` les installe (`libmbedtls_2.a`, `libmbedcrypto.a`…).
+  - Le `sdkconfig` recompilé perd 220 options des composants précompilés du lib-builder Arduino
+    (TinyUSB, caméra, Matter) → Bruce ne compile plus (`USBMSC`) →
+    `scripts/tls13libs/restore_options.py` les remet depuis `sdkconfig.orig` (sauf celles que la
+    recompilation désactive, ex. `SPIRAM_MODE_QUAD`).
+  - Témoin `…\framework-arduinoespressif32-libs\esp32s3\idfm_tls13.stamp` : contient le
+    `custom_sdkconfig` utilisé ; le modifier relance la recompilation (~20 min).
+- Lecture de la réponse (`prim_client.cpp`) : `NetworkClientSecure::read()`/`readBytes()` rendent
+  la main sans attendre quand aucun enregistrement TLS n'est déchiffré → JSON coupé
+  (« Reponse PRIM illisible », `IncompleteInput`, surtout sur les grosses réponses comme ligne 14
+  Saint-Lazare). `BufferedReader` attend désormais la suite tant que la connexion est ouverte (8 s max).
+- Logs série `[idfm]` : code HTTP + URL en cas d'échec, erreur TLS + mémoire libre, erreur JSON +
+  octets reçus + durée.
+- Reste : `general-message` renvoie 404 pour certaines lignes (ex. ligne 14) → panneau sans bandeau
+  INFO (à vérifier : 404 = « aucun message » ?). Pas de carte SD dans le T-Embed : lignes/arrêts
+  intégrés seulement → envoyer le référentiel dans LittleFS avec `scripts/upload_webui.py <IP>`
+  (WebUI de Bruce démarré, PC sur le même réseau que le module, ~7 Mo pour les bus, place OK).
+- Build : chemin > 260 caractères même depuis `C:\Users\…\IDF-afficheur-attente` (51 car.) →
+  builds lancés depuis la jonction `C:\dev\idfm` (lien vers le dépôt, `rmdir C:\dev\idfm` pour
+  l'enlever). Premier build complet ≈ 45 min (bibliothèques TLS 1.3 + Bruce), ensuite ≈ 5 min.
 
 ## Fait
 - Initialisation du dépôt : consignes IA (`CLAUDE.md`), README, `.gitignore`.
@@ -116,9 +133,9 @@ simulateur (pas encore dans le firmware) :
 | Licence | AGPL-3.0 (imposée par Bruce si on distribue le firmware) — à confirmer |
 
 ## À faire (prochaines étapes)
-1. Compiler le firmware depuis `main` dans un dépôt à chemin court **sans espace**
-   (`C:\dev\idfm`), flasher, puis tester sur l'appareil (`docs/APPAREIL.md`). Pas de carte SD
-   nécessaire : `config.json` peut aller dans LittleFS via le WebUI de Bruce.
+1. Envoyer le référentiel complet dans LittleFS (`scripts/upload_webui.py <IP>`, pas de carte
+   SD dans le T-Embed) et tester les autres modes (Transilien, tram, bus) sur l'appareil ;
+   éclaircir les 404 de `general-message`.
 2. Photos de vrais panneaux RER → `docs/reference/photos/` pour valider couleurs, en-tête,
    règle « < 1 min » / bascule en HH:MM (points marqués « de mémoire » dans `RER.md`).
 3. Vérifier le quota PRIM réel (≈ 1000 req/jour ?) ; `refreshSeconds` par défaut passé à 90.
