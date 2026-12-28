@@ -295,7 +295,19 @@ int primGetJson(const String &url, JsonDocument &doc, const JsonDocument &filter
     }
     if (code != HTTP_CODE_OK) {
         error = httpErrorMessage(code);
-        log_w("PRIM GET failed: %d", code);
+        if (code < 0) error += " (" + String(code) + ")";
+        // Bruce builds with CORE_DEBUG_LEVEL=1 (log_w is compiled out): print to the serial port.
+        Serial.printf("[idfm] PRIM GET failed: %d %s\n", code, code < 0 ? http.errorToString(code).c_str() : "");
+#ifndef IDFM_SIMULATOR
+        if (code < 0) {
+            char tls[96] = "";
+            int tlsErr = client.lastError(tls, sizeof(tls));
+            Serial.printf(
+                "[idfm]   TLS error %d: %s | free heap %u, largest internal block %u\n", tlsErr, tls,
+                (unsigned)ESP.getFreeHeap(), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)
+            );
+        }
+#endif
         http.end();
         return code;
     }

@@ -52,6 +52,7 @@ public:
         return s;
     }
     void end() {}
+    static String errorToString(int error) { return "error " + String(error); }
 
 private:
     String url_;
