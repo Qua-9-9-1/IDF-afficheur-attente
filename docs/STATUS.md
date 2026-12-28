@@ -2,9 +2,10 @@
 
 _Dernière mise à jour : 2026-12-28_
 
-**En bref** : les 5 modes (RER, métro, Transilien, tram, bus) sont sur `main`, validés dans le
-simulateur avec l'API réelle. **Le firmware complet n'a encore jamais été compilé depuis `main`
-ni testé sur l'appareil.** Procédure de test : `docs/APPAREIL.md`.
+**En bref** : les 5 modes (RER, métro, Transilien, tram, bus) sont validés dans le simulateur
+avec l'API réelle. **2026-12-28 : firmware compilé (clone `C:\dev\idfm`, branche
+`verify-and-test-t`) et flashé sur le T-Embed (COM6, puce ESP32-S3) — essai sur l'appareil à
+faire.** RAM 37,8 %, app 4,32 Mo / 4,44 Mo de partition (marge faible). Procédure : `docs/APPAREIL.md`.
 
 ## Fait
 - Initialisation du dépôt : consignes IA (`CLAUDE.md`), README, `.gitignore`.
@@ -121,6 +122,12 @@ simulateur (pas encore dans le firmware) :
 - **`libnet80211.a` introuvable au link** : le `patch.py` de Bruce (via `pio pkg exec`) a échoué
   à cause du blocage ci-dessus mais a renommé l'original en `.old` → `build.ps1` le régénère
   avec `objcopy` si besoin.
+- **`penv\Scripts\esptool.exe` bloqué** (même lecture refusée) : génération de `bootloader.bin` /
+  `firmware.bin` et flash impossibles → `scripts/pio_esptool_shim.py` (ajouté par `build.ps1` via
+  `PLATFORMIO_EXTRA_SCRIPTS`) lance `python -m esptool` à la place. La copie « factory » de la
+  plateforme échoue encore (sans effet : le `.bin` fusionné de Bruce est bien produit).
+- **ESP8266SAM 1.1.1** casse la compilation (`sam_yield` non déclaré) → figé en 1.1.0 par
+  `patches/0003-pin-esp8266sam-1.1.0.patch`.
 - **FastLED 3.10.9** casse la compilation (conflit avec `#define FP` de Bruce) → figé en 3.10.3
   par `patches/0002-pin-fastled-3.10.3.patch`.
 - Premier build ≈ 20 min (téléchargements + compilation complète) ; ensuite incrémental.

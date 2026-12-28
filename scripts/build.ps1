@@ -56,6 +56,9 @@ $shim = Join-Path $ToolsDir 'shim'
 New-Item -ItemType Directory -Force $shim | Out-Null
 Set-Content -Encoding ascii (Join-Path $shim 'pio.cmd') "@`"$Py`" -m platformio %*"
 $env:PATH = "$shim;" + (Join-Path $ToolsDir 'python\tools\Scripts') + ';' + $env:PATH
+# Same block for the platform's penv\Scripts\esptool.exe (bootloader/firmware .bin generation):
+# this post script runs it through the penv Python. Appended to Bruce's own extra_scripts.
+$env:PLATFORMIO_EXTRA_SCRIPTS = 'post:' + (Join-Path $PSScriptRoot 'pio_esptool_shim.py')
 
 # Bruce's patch.py weakens a symbol of libnet80211.a via `pio pkg exec`. If that call failed,
 # the original is left renamed to .old with the ".patched" flag set: redo it with objcopy.
