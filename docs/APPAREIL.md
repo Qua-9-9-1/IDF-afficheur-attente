@@ -19,9 +19,8 @@ Profil PlatformIO : `lilygo-t-embed-cc1101` (modèles CC1101 et CC1101 **Plus** 
 le Plus dans le même profil). Un T-Embed **sans** CC1101 utilise un autre profil :
 `.\build.cmd -Env lilygo-t-embed` (non testé).
 
-Si un ancien clone a déjà servi au build : vérifier que la jonction `bruce\src\modules\idfm`
-pointe bien vers le `app\idfm` du clone courant (`build.ps1` ne la recrée pas si elle existe,
-même cassée) ; sinon la supprimer et relancer le build.
+`build.ps1` relie `bruce\src\modules\idfm` au `app\idfm` du clone courant (le lien est recréé
+s'il pointe ailleurs, par exemple après un déplacement du dépôt).
 
 ## 2. Flasher
 
@@ -81,6 +80,6 @@ Les arrêts de bus (`sd\idfm\bus\`, ignorés par git) se génèrent avec
 - **Molette** = naviguer / faire défiler · **clic** = valider / rafraîchir ·
   **bouton latéral (retour)** = revenir en arrière.
 
-Défauts connus à ce jour (relecture du 2026-12-28, liste dans `STATUS.md`) : retour depuis la
-liste des lignes = sortie de l'app ; un appui pendant un chargement peut être ignoré ; l'écran
-du panneau s'assombrit puis s'éteint (veille de Bruce, une touche le rallume).
+Pendant un chargement (quelques secondes), la molette et le clic sont ignorés ; le bouton retour
+est mémorisé et appliqué à la fin. Un clic ne force pas plus d'un rafraîchissement toutes les 10 s.
+L'écran ne se met pas en veille tant qu'un panneau est affiché.

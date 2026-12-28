@@ -533,6 +533,8 @@ void metroBoardTick(const BoardData &data, time_t now) {
     updateTicker(false);
 }
 
+uint8_t metroBoardScroll() { return gScroll; }
+
 void metroBoardRelease() {
     if (gFrame) {
         gFrame->deleteSprite();
@@ -677,6 +679,7 @@ void metroBoardDemo() {
             if (!NextPress && !PrevPress) break;
         }
         metroBoardTick(data, metroDemoNow());
+        previousMillis = millis(); // keep Bruce from dimming the screen
         delay(15);
     }
 

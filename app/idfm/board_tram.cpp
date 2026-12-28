@@ -572,6 +572,8 @@ void tramBoardTick(const BoardData &data, time_t now) {
     updateTicker(false);
 }
 
+uint8_t tramBoardScroll() { return gScroll; }
+
 void tramBoardRelease() {
     if (gFrame) {
         gFrame->deleteSprite();
@@ -721,6 +723,7 @@ void tramBoardDemo() {
             if (!NextPress && !PrevPress) break;
         }
         tramBoardTick(data, tramDemoNow());
+        previousMillis = millis(); // keep Bruce from dimming the screen
         delay(15);
     }
 

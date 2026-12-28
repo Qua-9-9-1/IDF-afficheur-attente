@@ -18,8 +18,10 @@
 namespace {
 
 const char *const kPrimBaseUrl = "https://prim.iledefrance-mobilites.fr/marketplace";
-const uint32_t kHttpTimeoutMs = 10000;
+const uint32_t kHttpConnectTimeoutMs = 6000;
+const uint32_t kHttpTimeoutMs = 8000;
 const uint32_t kTimeMaxAgeMs = 6UL * 3600UL * 1000UL; // re-sync NTP every 6 h
+const uint32_t kNtpRetryMs = 15UL * 60UL * 1000UL;    // after a failure (UDP 123 blocked?)
 const time_t kMinValidEpoch = 1704067200;             // 2024-01-01T00:00:00Z
 const int kApproachingSeconds = 60;                   // "A l'approche" threshold
 const int kDelayedSeconds = 60;                       // expected - aimed >= 1 min
@@ -40,6 +42,16 @@ String s_configError;
 time_t s_anchorUtc = 0;      // UTC epoch at s_anchorMillis
 uint32_t s_anchorMillis = 0; // millis() when the anchor was taken
 bool s_anchorFromNtp = false;
+bool s_ntpFailed = false;       // last NTP attempt failed
+uint32_t s_ntpAttemptMillis = 0; // millis() of the last NTP attempt
+
+// Cuts a UTF-8 string to at most maxBytes without splitting a multi-byte character.
+String utf8Prefix(const String &s, size_t maxBytes) {
+    if (s.length() <= maxBytes) return s;
+    size_t cut = maxBytes;
+    while (cut > 0 && (static_cast<uint8_t>(s[cut]) & 0xC0) == 0x80) cut--; // continuation byte
+    return s.substring(0, cut);
+}
 
 void setAnchor(time_t utc, bool fromNtp) {
     if (utc < kMinValidEpoch) return;
@@ -265,7 +277,7 @@ int primGetJson(const String &url, JsonDocument &doc, const JsonDocument &filter
     HTTPClient http;
     http.useHTTP10(true); // no chunked transfer encoding -> body can be streamed to ArduinoJson
     http.setReuse(false);
-    http.setConnectTimeout(kHttpTimeoutMs);
+    http.setConnectTimeout(kHttpConnectTimeoutMs);
     http.setTimeout(kHttpTimeoutMs);
     if (!http.begin(client, url)) {
         error = "URL PRIM invalide";
@@ -310,7 +322,7 @@ String siriErrorText(JsonVariantConst errorCondition) {
     if (*text) {
         msg += ": ";
         msg += text;
-        if (msg.length() > 60) msg = msg.substring(0, 60);
+        msg = utf8Prefix(msg, 60);
     }
     return msg;
 }
@@ -377,7 +389,17 @@ String missionFromTrainNumber(const String &trainNumber) {
     return trainNumber.substring(0, 4);
 }
 
-bool parseVisit(JsonObjectConst mvj, const String &lineId, time_t now, Departure &d) {
+// True when `destination` names the stop itself (case-insensitive, either way included).
+bool endsHere(const String &destination, const String &stopName) {
+    if (destination.isEmpty() || stopName.isEmpty()) return false;
+    String a = destination, b = stopName;
+    a.toLowerCase();
+    b.toLowerCase();
+    return a.indexOf(b) >= 0 || b.indexOf(a) >= 0;
+}
+
+bool parseVisit(JsonObjectConst mvj, const Line &line, const Stop &stop, time_t now, Departure &d) {
+    const String &lineId = line.id;
     String lineRef = bareLineId(siriText(mvj["LineRef"]));
     if (lineId.length() && !lineRef.equalsIgnoreCase(lineId)) return false;
 
@@ -389,11 +411,15 @@ bool parseVisit(JsonObjectConst mvj, const String &lineId, time_t now, Departure
     time_t aimed = primParseIso8601(call["AimedDepartureTime"] | "");
     time_t expected = primParseIso8601(call["ExpectedDepartureTime"] | "");
     if (!aimed && !expected) {
-        time_t arrAimed = primParseIso8601(call["AimedArrivalTime"] | "");
-        time_t arrExpected = primParseIso8601(call["ExpectedArrivalTime"] | "");
-        // Arrival times only: the vehicle terminates here (e.g. trains arriving at Paris
-        // Saint-Lazare). Departure boards do not show them.
-        if (arrAimed || arrExpected) return false;
+        aimed = primParseIso8601(call["AimedArrivalTime"] | "");
+        expected = primParseIso8601(call["ExpectedArrivalTime"] | "");
+        // Arrival times only. SNCF trains: the train terminates here (e.g. Paris Saint-Lazare),
+        // departure boards do not show it. Other operators (many bus networks) only publish
+        // arrival times at intermediate stops: keep those, unless the vehicle ends here.
+        const bool train = line.mode == TransportMode::Rer || line.mode == TransportMode::Transilien;
+        String destination = siriText(mvj["DestinationName"]);
+        if (destination.isEmpty()) destination = siriText(call["DestinationDisplay"]);
+        if ((aimed || expected) && (train || endsHere(destination, stop.name))) return false;
     }
     bool atStop = call["VehicleAtStop"] | false;
 
@@ -426,10 +452,10 @@ bool parseVisit(JsonObjectConst mvj, const String &lineId, time_t now, Departure
 // Configuration
 // ===========================================================================
 
-bool primLoadConfig() {
-    s_configLoaded = false;
-    s_configError = "";
-
+namespace {
+// Reads the configuration file into the module state. False (state untouched, s_configError
+// set) when it is missing or invalid.
+bool readConfigFile() {
     File file;
     if (setupSdCard() && SD.exists(PRIM_CONFIG_PATH)) file = SD.open(PRIM_CONFIG_PATH, FILE_READ);
     if (!file && LittleFS.exists(PRIM_CONFIG_PATH)) file = LittleFS.open(PRIM_CONFIG_PATH, FILE_READ);
@@ -456,8 +482,23 @@ bool primLoadConfig() {
     // Short checks are the intended use: 10 s minimum (each refresh = 1 API request).
     s_refreshSeconds = static_cast<uint16_t>(std::max(10, std::min(3600, refresh)));
     s_apiKey = key;
-    s_configLoaded = true;
     return true;
+}
+} // namespace
+
+bool primLoadConfig() {
+    if (readConfigFile()) {
+        s_configLoaded = true;
+        s_configError = "";
+        return true;
+    }
+    // Reloaded before each board to pick up edits: a transient SD read failure must not drop a
+    // key that is already loaded.
+    if (s_configLoaded) {
+        log_w("PRIM config reload failed (%s): keeping the loaded key", s_configError.c_str());
+        return true;
+    }
+    return false;
 }
 
 bool primHasConfig() { return s_configLoaded; }
@@ -522,7 +563,7 @@ bool primFetchDepartures(const Line &line, const Stop &stop, BoardData &out) {
         }
         for (JsonObjectConst visit : delivery["MonitoredStopVisit"].as<JsonArrayConst>()) {
             Departure d;
-            if (parseVisit(visit["MonitoredVehicleJourney"], line.id, now, d)) departures.push_back(d);
+            if (parseVisit(visit["MonitoredVehicleJourney"], line, stop, now, d)) departures.push_back(d);
         }
     }
     doc.clear();
@@ -579,7 +620,7 @@ bool primFetchTrafficMessages(const Line &line, BoardData &out) {
             }
             text.trim();
             if (text.isEmpty()) continue;
-            if (text.length() > kMaxMessageLength) text = text.substring(0, kMaxMessageLength - 3) + "...";
+            if (text.length() > kMaxMessageLength) text = utf8Prefix(text, kMaxMessageLength - 3) + "...";
             if (std::find(messages.begin(), messages.end(), text) != messages.end()) continue;
             messages.push_back(text);
             if (messages.size() >= kMaxMessages) break;
@@ -663,6 +704,10 @@ time_t primNow() {
 bool primEnsureTime() {
     if (s_anchorFromNtp && primTimeValid() && millis() - s_anchorMillis < kTimeMaxAgeMs) return true;
     if (!WiFi.isConnected()) return primTimeValid();
+    // NTP blocked on this network: the HTTP Date header keeps the clock right meanwhile, so do
+    // not stall every refresh with new attempts.
+    if (s_ntpFailed && millis() - s_ntpAttemptMillis < kNtpRetryMs) return primTimeValid();
+    s_ntpAttemptMillis = millis();
 
     // Private NTP client (UTC, offset 0) on its own local port so it does not
     // interfere with Bruce's global `timeClient`.
@@ -672,6 +717,7 @@ bool primEnsureTime() {
     bool ok = false;
     for (int attempt = 0; attempt < 2 && !ok; ++attempt) ok = ntp.forceUpdate();
     if (ok) setAnchor(static_cast<time_t>(ntp.getEpochTime()), true);
+    s_ntpFailed = !ok;
     ntp.end();
     if (!ok) log_w("PRIM NTP sync failed");
     return primTimeValid();

@@ -28,6 +28,10 @@ if (-not (Test-Path "$Bruce\platformio.ini")) { throw 'Bruce submodule missing: 
 if ($Root.Length -gt 60) {
     Write-Warning "Repo path is $($Root.Length) chars long: the build may hit the Windows 260-char path limit. Prefer a short path such as C:\dev\idfm."
 }
+# Bruce's patch.py builds an unquoted objcopy command line: a space in the path breaks it.
+if ($Root.Contains(' ')) {
+    Write-Warning "Repo path contains a space ('$Root'): Bruce's build scripts may fail. Prefer a path such as C:\dev\idfm."
+}
 Set-PlatformIOEnv
 $Ws = $env:PLATFORMIO_WORKSPACE_DIR
 New-Item -ItemType Directory -Force $Ws | Out-Null
@@ -66,18 +70,26 @@ if ((Test-Path "$fwLib\libnet80211.a.old") -and -not (Test-Path "$fwLib\libnet80
 
 # 1. Link our module into Bruce's source tree
 $link = Join-Path $Bruce 'src\modules\idfm'
-if (-not (Test-Path $link)) {
-    New-Item -ItemType Junction -Path $link -Target (Join-Path $Root 'app\idfm') | Out-Null
+$appDir = Join-Path $Root 'app\idfm'
+$item = Get-Item $link -Force -ErrorAction SilentlyContinue
+if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
+    ($item.Target | Select-Object -First 1) -ne $appDir) {
+    $item.Delete()   # stale junction (repo moved / other clone): remove the link only
+    $item = $null
+}
+if (-not $item) {
+    New-Item -ItemType Junction -Path $link -Target $appDir | Out-Null
     Write-Host "==> Linked $link"
 }
 
-# 2. Apply patches (idempotent)
+# 2. Apply patches (idempotent). --ignore-whitespace: the patches are stored with CRLF while
+# Bruce's files are LF or CRLF depending on core.autocrlf.
 Get-ChildItem (Join-Path $Root 'patches') -Filter *.patch -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object {
     $ErrorActionPreference = 'Continue'
-    git -C $Bruce apply --reverse --check $_.FullName 2>&1 | Out-Null
+    git -C $Bruce apply --ignore-whitespace --reverse --check $_.FullName 2>&1 | Out-Null
     $ErrorActionPreference = 'Stop'
     if ($LASTEXITCODE -eq 0) { Write-Host "==> Already applied: $($_.Name)"; return }
-    git -C $Bruce apply $_.FullName
+    git -C $Bruce apply --ignore-whitespace $_.FullName
     if ($LASTEXITCODE -ne 0) { throw "Patch failed: $($_.Name)" }
     Write-Host "==> Applied: $($_.Name)"
 }

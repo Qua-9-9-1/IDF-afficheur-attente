@@ -63,17 +63,26 @@ ni testé sur l'appareil.** Procédure de test : `docs/APPAREIL.md`.
   PlatformIO + toolchains, workspace de build, dépendances du simulateur. Anciennes installations
   machine supprimées le 2026-11-16 (`~/.platformio`, `%LOCALAPPDATA%\idfm`, Python 3.12 winget).
 
-## Relecture de code (2026-12-28, rien corrigé encore)
-Lecture seule, sans compiler. Aucun plantage bloquant trouvé. À corriger avant/pendant le premier test sur l'appareil :
-- **Build** : jonction `bruce/src/modules/idfm` du checkout `C:\dev\…` cassée (pointe vers l'ancien
-  dossier OneDrive) et `build.ps1` ne la recrée pas ; patchs en CRLF (marche seulement avec
-  `core.autocrlf=true`) ; l'espace dans « New folder » peut casser le `patch.py` de Bruce.
-- **Interface** : Échap depuis la liste des lignes quitte toute l'app (`loopOptions` appelé une seule
-  fois) ; touches perdues pendant une requête ; `RotaryNetSteps` jamais vidé (le menu saute en sortie
-  de panneau) ; l'écran s'assombrit puis s'éteint sur le panneau (veille de Bruce).
-- **Données** : passages sans heure de départ (heure d'arrivée seule) ignorés → panneaux bus vides
-  chez certains transporteurs ; NTP retenté à chaque rafraîchissement s'il est bloqué (≈ 4 s de gel) ;
-  `setInsecure()` (pas de vérification TLS).
+## Relecture de code et corrections (2026-12-28)
+Relecture sans plantage bloquant trouvé ; corrections faites, compilées et vérifiées dans le
+simulateur (pas encore dans le firmware) :
+- **Build** (`build.ps1`) : la jonction `bruce/src/modules/idfm` est recréée si elle pointe
+  ailleurs (cas du checkout `C:\dev\…` qui visait l'ancien dossier OneDrive) ; patchs appliqués
+  avec `--ignore-whitespace` (patchs en CRLF, Bruce en LF ou CRLF selon `core.autocrlf`) ;
+  avertissement si le chemin du dépôt contient un espace.
+- **Interface** (`idfm_app.cpp`) : Échap depuis la liste des lignes / une démo revient au menu de
+  l'app (au lieu de quitter) ; le bouton retour pressé pendant une requête est mémorisé par une
+  petite tâche FreeRTOS (Bruce efface les touches non lues après 75 ms) ; `RotaryNetSteps` vidé en
+  sortie de panneau et de démo (le menu ne saute plus) ; l'écran ne s'assombrit plus sur un panneau
+  ni une démo (`previousMillis`) ; défilement borné à ce que le panneau affiche (`*BoardScroll()`) ;
+  clic = rafraîchir au plus toutes les 10 s ; « Main Menu » / annulation du Wi-Fi respectés.
+- **Données** (`prim_client.cpp`) : heures d'arrivée seules utilisées comme heure de passage, sauf
+  trains SNCF (RER/Transilien) et véhicule dont la destination est l'arrêt ; NTP non retenté
+  pendant 15 min après un échec (et un seul appel par rafraîchissement) ; délais HTTP 6 s / 8 s ;
+  coupe des textes sans casser un caractère accentué ; un échec de relecture de `config.json` ne
+  perd plus une clé déjà chargée.
+- **Reste à faire** : vérification du certificat TLS (`setInsecure()`, voir `IDFM_API.md`) ;
+  indicateur de chargement pendant une requête.
 
 ## Décisions
 | Sujet | Décision |
@@ -86,14 +95,12 @@ Lecture seule, sans compiler. Aucun plantage bloquant trouvé. À corriger avant
 | Licence | AGPL-3.0 (imposée par Bruce si on distribue le firmware) — à confirmer |
 
 ## À faire (prochaines étapes)
-1. Corriger les points de la relecture du 2026-12-28 (ci-dessus), surtout la jonction cassée
-   et le retour arrière qui quitte l'app.
-2. Compiler le firmware depuis `main` dans un dépôt à chemin court **sans espace**
+1. Compiler le firmware depuis `main` dans un dépôt à chemin court **sans espace**
    (`C:\dev\idfm`), flasher, puis tester sur l'appareil (`docs/APPAREIL.md`). Pas de carte SD
    nécessaire : `config.json` peut aller dans LittleFS via le WebUI de Bruce.
-3. Photos de vrais panneaux RER → `docs/reference/photos/` pour valider couleurs, en-tête,
+2. Photos de vrais panneaux RER → `docs/reference/photos/` pour valider couleurs, en-tête,
    règle « < 1 min » / bascule en HH:MM (points marqués « de mémoire » dans `RER.md`).
-4. Vérifier le quota PRIM réel (≈ 1000 req/jour ?) ; `refreshSeconds` par défaut passé à 90.
+3. Vérifier le quota PRIM réel (≈ 1000 req/jour ?) ; `refreshSeconds` par défaut passé à 90.
 
 ## Pièges de la toolchain (déjà gérés par `scripts/build.ps1`)
 - **Chemins > 260 caractères** : certains fichiers de bibliothèques sont à ~190 caractères sous

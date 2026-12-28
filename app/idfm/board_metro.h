@@ -13,6 +13,8 @@ void metroBoardTick(const BoardData &data, time_t now);
 
 // Frees the buffers allocated by the renderer (call when leaving the board).
 void metroBoardRelease();
+// Scroll offset actually shown by the last draw (clamped to the visible departures).
+uint8_t metroBoardScroll();
 
 // Offline demo with hard-coded data (line 1, Chatelet, direction La Defense); encoder scrolls,
 // any other key returns.

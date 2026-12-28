@@ -61,10 +61,11 @@ Siri.ServiceDelivery.StopMonitoringDelivery[]
 ```
 
 Remarques :
-- Un passage **sans heure de départ mais avec une heure d'arrivée** est actuellement ignoré
-  par le client (traité comme un véhicule terminus, ex. trains arrivant à Saint-Lazare). Limite
-  connue : certains transporteurs de bus ne publient que l'heure d'arrivée aux arrêts
-  intermédiaires → panneau vide (à corriger : n'ignorer que si la destination est l'arrêt).
+- Passage **sans heure de départ mais avec une heure d'arrivée** : pour les trains SNCF
+  (RER, Transilien) c'est un train terminus (ex. arrivées à Saint-Lazare) → ignoré. Pour les
+  autres modes, beaucoup de réseaux de bus ne publient que l'heure d'arrivée aux arrêts
+  intermédiaires → l'heure d'arrivée sert d'heure de passage, sauf si la destination du véhicule
+  est l'arrêt lui-même (comparaison de noms sans casse).
 - Métro et la plupart des bus n'ont pas d'horaire théorique (`Aimed*`) : pas de calcul de
   retard possible, seulement l'heure estimée.
 - Correspondance des statuts dans le client : `cancelled`/`missed`/`notExpected` →

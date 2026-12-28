@@ -15,6 +15,8 @@ void transilienBoardTick(const BoardData &data, time_t now);
 
 // Frees the buffers allocated by the renderer (call when leaving the board).
 void transilienBoardRelease();
+// Scroll offset actually shown by the last draw (clamped to the visible departures).
+uint8_t transilienBoardScroll();
 
 // Fills out with realistic hard-coded sample data (line L, Paris Saint-Lazare), used by the demo when there is
 // no API key / no network.

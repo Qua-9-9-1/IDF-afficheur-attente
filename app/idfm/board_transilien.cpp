@@ -518,6 +518,8 @@ void transilienBoardTick(const BoardData &data, time_t now) {
     updateTicker(false);
 }
 
+uint8_t transilienBoardScroll() { return gScroll; }
+
 void transilienBoardRelease() {
     if (gFrame) {
         gFrame->deleteSprite();
@@ -679,6 +681,7 @@ void transilienBoardDemo() {
             if (!NextPress && !PrevPress) break;
         }
         transilienBoardTick(data, transilienDemoNow());
+        previousMillis = millis(); // keep Bruce from dimming the screen
         delay(15);
     }
 

@@ -29,6 +29,8 @@ SimSerial Serial;
 SimWiFi WiFi;
 SimFS SD(true), LittleFS(false);
 bool wifiConnected = true;
+bool returnToMenu = false;
+unsigned long previousMillis = 0;
 volatile int tftWidth = kScreenW;
 volatile int tftHeight = kScreenH;
 volatile bool NextPress, PrevPress, SelPress, EscPress, AnyKeyPress, UpPress, DownPress;

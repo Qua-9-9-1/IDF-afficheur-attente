@@ -640,6 +640,8 @@ void rerBoardTick(const BoardData &data, time_t now) {
     updateTicker(false);
 }
 
+uint8_t rerBoardScroll() { return gScroll; }
+
 void rerBoardRelease() {
     if (gFrame) {
         gFrame->deleteSprite();
@@ -727,6 +729,7 @@ void rerBoardDemo() {
             break;
         }
         rerBoardTick(data, demoNow());
+        previousMillis = millis(); // keep Bruce from dimming the screen
         delay(15);
     }
 

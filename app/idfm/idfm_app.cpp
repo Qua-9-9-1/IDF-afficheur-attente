@@ -19,6 +19,44 @@ namespace {
 
 // Traffic messages change rarely: fetch them once every N departure fetches (saves API quota).
 constexpr uint8_t MESSAGES_EVERY_N_FETCHES = 5;
+// A click forces a refresh, but not more often than this (API quota, and each fetch blocks).
+constexpr uint32_t MIN_MANUAL_REFRESH_MS = 10000;
+
+// Drops encoder steps accumulated while a board was shown: Bruce's next menu would apply
+// them all at once on its first pass and jump away from the current entry.
+void flushEncoder() {
+#ifdef HAS_ENCODER
+    RotaryNetSteps = 0;
+#endif
+}
+
+#ifndef IDFM_SIMULATOR
+// Bruce's input task clears unread key flags after ~75 ms, so a press of the back button made
+// during a blocking network call would be lost. This short-lived task latches it meanwhile.
+class EscLatch {
+public:
+    EscLatch() { xTaskCreate(&EscLatch::run, "idfmEsc", 2048, this, 2, &task_); }
+    ~EscLatch() {
+        if (task_) vTaskDelete(task_);
+    }
+    bool pressed() const { return pressed_; }
+
+private:
+    static void run(void *self) {
+        EscLatch *latch = static_cast<EscLatch *>(self);
+        for (;;) {
+            if (EscPress) latch->pressed_ = true;
+            vTaskDelay(pdMS_TO_TICKS(5));
+        }
+    }
+    TaskHandle_t task_ = nullptr;
+    volatile bool pressed_ = false;
+};
+#else
+struct EscLatch { // simulator: key presses are queued, nothing is lost
+    bool pressed() const { return false; }
+};
+#endif
 
 // Short blocking message screen, dismissed by any key.
 void showMessage(const char *title, const String &line1, const String &line2 = "") {
@@ -41,6 +79,7 @@ struct BoardRenderer {
     void (*draw)(const BoardData &, time_t, uint8_t);
     void (*tick)(const BoardData &, time_t);
     void (*release)();
+    uint8_t (*scrollShown)();        // scroll offset clamped by the last draw
     void (*sampleData)(BoardData &); // offline demo data (nullptr: the board has its own demo)
     void (*offlineDemo)();
     uint8_t visibleRows; // items shown at once, bounds the encoder scrolling
@@ -51,17 +90,22 @@ struct BoardRenderer {
 void rerSample(BoardData &out) { primMockDepartures(out); }
 
 const BoardRenderer &rendererFor(TransportMode mode) {
-    static const BoardRenderer rer = {rerBoardDraw,    rerBoardTick, rerBoardRelease, rerSample,
-                                      rerBoardDemo,    RER_BOARD_ROWS, false, nullptr};
-    static const BoardRenderer metro = {metroBoardDraw, metroBoardTick, metroBoardRelease, nullptr,
-                                        metroBoardDemo, 2,              false, nullptr};
+    static const BoardRenderer rer = {rerBoardDraw,   rerBoardTick,   rerBoardRelease, rerBoardScroll,
+                                      rerSample,      rerBoardDemo,   RER_BOARD_ROWS,  false,
+                                      nullptr};
+    static const BoardRenderer metro = {metroBoardDraw, metroBoardTick, metroBoardRelease, metroBoardScroll,
+                                        nullptr,        metroBoardDemo, 2,                 false,
+                                        nullptr};
     static const BoardRenderer transilien = {
-        transilienBoardDraw, transilienBoardTick, transilienBoardRelease, transilienBoardSampleData,
-        transilienBoardDemo, TRANSILIEN_BOARD_ROWS, false, nullptr};
-    static const BoardRenderer tram = {tramBoardDraw,    tramBoardTick, tramBoardRelease, tramBoardSampleData,
-                                       tramBoardDemo,    TRAM_BOARD_ROWS, false, nullptr};
-    static const BoardRenderer bus = {busBoardDraw,    busBoardTick, busBoardRelease, busBoardSampleData,
-                                      busBoardDemo,    BUS_BOARD_ROWS, true, busBoardRowCount};
+        transilienBoardDraw,       transilienBoardTick, transilienBoardRelease, transilienBoardScroll,
+        transilienBoardSampleData, transilienBoardDemo, TRANSILIEN_BOARD_ROWS,  false,
+        nullptr};
+    static const BoardRenderer tram = {tramBoardDraw,       tramBoardTick, tramBoardRelease, tramBoardScroll,
+                                       tramBoardSampleData, tramBoardDemo, TRAM_BOARD_ROWS,  false,
+                                       nullptr};
+    static const BoardRenderer bus = {busBoardDraw,       busBoardTick, busBoardRelease, busBoardScroll,
+                                      busBoardSampleData, busBoardDemo, BUS_BOARD_ROWS,  true,
+                                      busBoardRowCount};
     switch (mode) {
         case TransportMode::Metro: return metro;
         case TransportMode::Transilien: return transilien;
@@ -95,10 +139,17 @@ void resolveLines(BoardData &data) {
 void runBoard(const Line &line, const Stop &stop) {
     const BoardRenderer &board = rendererFor(line.mode);
     if (!primLoadConfig()) {
-        showMessage("IDFM Board", primConfigError(), "SD: " PRIM_CONFIG_PATH);
+        showMessage("IDFM Board", primConfigError(), "SD ou LittleFS: " PRIM_CONFIG_PATH);
         return;
     }
-    if (!wifiConnected) wifiConnectMenu();
+    if (!wifiConnected) {
+        wifiConnectMenu();
+        if (returnToMenu) return; // "Main Menu" chosen in Bruce's Wi-Fi list
+        if (!wifiConnected) {
+            showMessage("IDFM Board", "Pas de Wi-Fi", "Connexion annulee ou echouee");
+            return;
+        }
+    }
 
     // Bus shelters show every line of the stop: query without the line filter.
     Line query = line;
@@ -110,19 +161,27 @@ void runBoard(const Line &line, const Stop &stop) {
     uint8_t scroll = 0;
     uint8_t fetchCount = 0;
     uint32_t nextFetchMs = 0; // fetch immediately
+    uint32_t lastFetchMs = 0;
     const uint32_t periodMs = (uint32_t)primRefreshSeconds() * 1000UL;
 
     board.draw(data, primNow(), scroll); // "Chargement..." state
 
     while (true) {
         if ((int32_t)(millis() - nextFetchMs) >= 0) {
-            primEnsureTime();
-            primFetchDepartures(query, stop, data);
-            data.line = line; // primFetchDepartures() copies the query line
-            if (board.allLines) resolveLines(data);
-            if (fetchCount++ % MESSAGES_EVERY_N_FETCHES == 0) primFetchTrafficMessages(line, data);
+            bool escDuringFetch;
+            {
+                EscLatch latch; // the fetch blocks for seconds: do not lose the back button
+                primFetchDepartures(query, stop, data);
+                data.line = line; // primFetchDepartures() copies the query line
+                if (board.allLines) resolveLines(data);
+                if (fetchCount++ % MESSAGES_EVERY_N_FETCHES == 0) primFetchTrafficMessages(line, data);
+                escDuringFetch = latch.pressed();
+            }
+            if (escDuringFetch) break;
             board.draw(data, primNow(), scroll);
-            nextFetchMs = millis() + periodMs;
+            scroll = board.scrollShown();
+            lastFetchMs = millis();
+            nextFetchMs = lastFetchMs + periodMs;
         }
 
         if (check(EscPress)) break;
@@ -130,30 +189,34 @@ void runBoard(const Line &line, const Stop &stop) {
             const size_t items = board.itemCount ? board.itemCount() : data.departures.size();
             if (scroll + board.visibleRows < items) scroll++;
             board.draw(data, primNow(), scroll);
+            scroll = board.scrollShown(); // boards hide departed trains: keep the shown offset
         } else if (check(PrevPress)) {
             if (scroll > 0) scroll--;
             board.draw(data, primNow(), scroll);
+            scroll = board.scrollShown();
         } else if (check(SelPress)) {
-            nextFetchMs = millis(); // manual refresh
+            if (millis() - lastFetchMs >= MIN_MANUAL_REFRESH_MS) nextFetchMs = millis(); // manual refresh
         }
 
         board.tick(data, primNow());
+        previousMillis = millis(); // a board is meant to be watched: keep Bruce from dimming it
         delay(20);
     }
     board.release();
+    flushEncoder();
 }
 
 // Mode flow: line -> stop -> direction (platforms) -> board, one level back on Esc.
 void runMode(TransportMode mode) {
     Line line;
-    while (selectLine(mode, line)) {
+    while (!returnToMenu && selectLine(mode, line)) {
         Stop stop;
-        while (selectStop(line, stop)) {
+        while (!returnToMenu && selectStop(line, stop)) {
             // selectDirection() needs no UI with 0 or 1 direction: back from the board then
             // returns straight to the stop list instead of looping.
             const bool directionMenu = stop.directions.size() > 1;
             Stop platform = stop;
-            while (selectDirection(line, platform)) {
+            while (!returnToMenu && selectDirection(line, platform)) {
                 runBoard(line, platform);
                 if (!directionMenu) break;
             }
@@ -250,9 +313,26 @@ void idfmLiveDemo(TransportMode mode) {
         break;
     }
     board.offlineDemo();
+    flushEncoder();
 }
 
-void idfmOfflineDemo(TransportMode mode) { rendererFor(mode).offlineDemo(); }
+void idfmOfflineDemo(TransportMode mode) {
+    rendererFor(mode).offlineDemo();
+    flushEncoder();
+}
+
+namespace {
+// Bruce's loopOptions() returns after running the chosen entry: loop so that coming back
+// from a mode (Esc in its line list) or a demo lands in this menu again, on the same entry.
+// Esc here (-1) or Bruce's "Main Menu" (returnToMenu) leaves.
+void menuLoop(std::vector<Option> &options, const char *title) {
+    int index = 0;
+    while (!returnToMenu) {
+        index = loopOptions(options, MENU_TYPE_SUBMENU, title, index);
+        if (index < 0) break;
+    }
+}
+} // namespace
 
 void idfm_setup() {
     std::vector<Option> demos = {
@@ -268,7 +348,7 @@ void idfm_setup() {
         {"Transilien", []() { runMode(TransportMode::Transilien); }},
         {"Tram",       []() { runMode(TransportMode::Tram); }      },
         {"Bus",        []() { runMode(TransportMode::Bus); }       },
-        {"Demos",      [&demos]() { loopOptions(demos, MENU_TYPE_SUBMENU, "Demos"); }},
+        {"Demos",      [&demos]() { menuLoop(demos, "Demos"); }},
     };
-    loopOptions(modes, MENU_TYPE_SUBMENU, "IDFM Board");
+    menuLoop(modes, "IDFM Board");
 }

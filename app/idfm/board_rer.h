@@ -35,6 +35,8 @@ void rerBoardTick(const BoardData &data, time_t now);
 
 // Free the frame / ticker sprites (call when leaving the board screen).
 void rerBoardRelease();
+// Scroll offset actually shown by the last draw (clamped to the visible departures).
+uint8_t rerBoardScroll();
 
 // Self-contained demo with hard-coded RER A data (no network). Returns on any key.
 void rerBoardDemo();

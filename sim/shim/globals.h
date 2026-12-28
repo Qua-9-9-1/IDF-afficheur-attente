@@ -87,6 +87,10 @@ bool check(volatile bool &btn);
 // --- Wi-Fi state: the PC is always "connected" ---
 extern bool wifiConnected;
 
+// --- Bruce menu / power-save state (no effect in the simulator) ---
+extern bool returnToMenu;              // set by Bruce's "Main Menu" entries
+extern unsigned long previousMillis;   // last user activity, drives screen dimming
+
 // --- SD card / LittleFS mapped on a directory of the PC ---
 #define FILE_READ "r"
 #define FILE_WRITE "w"

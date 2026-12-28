@@ -633,6 +633,8 @@ void busBoardTick(const BoardData &data, time_t now) {
     updateTicker(false);
 }
 
+uint8_t busBoardScroll() { return gScroll; }
+
 void busBoardRelease() {
     if (gFrame) {
         gFrame->deleteSprite();
@@ -813,6 +815,7 @@ void busBoardDemo() {
             if (!NextPress && !PrevPress) break;
         }
         busBoardTick(data, busDemoNow());
+        previousMillis = millis(); // keep Bruce from dimming the screen
         delay(15);
     }
 
