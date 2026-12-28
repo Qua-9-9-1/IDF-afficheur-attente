@@ -3,9 +3,29 @@
 _Dernière mise à jour : 2026-12-28_
 
 **En bref** : les 5 modes (RER, métro, Transilien, tram, bus) sont validés dans le simulateur
-avec l'API réelle. **2026-12-28 : firmware compilé (clone `C:\dev\idfm`, branche
-`verify-and-test-t`) et flashé sur le T-Embed (COM6, puce ESP32-S3) — essai sur l'appareil à
-faire.** RAM 37,8 %, app 4,32 Mo / 4,44 Mo de partition (marge faible). Procédure : `docs/APPAREIL.md`.
+avec l'API réelle. Firmware flashé sur le T-Embed le 2026-12-28 (branche `verify-and-test-t`) :
+menus, démos et bouton retour OK, mais **les données en direct échouent sur l'appareil**.
+
+### ⚠ En cours (2026-12-28) : TLS 1.3 obligatoire pour PRIM
+- Diagnostic (logs série) : `prim.iledefrance-mobilites.fr` (Cloudflare) **n'accepte que TLS 1.3**
+  (vérifié depuis le PC : toute négociation TLS 1.2 → alerte « protocol version »). Le mbedTLS des
+  bibliothèques Arduino-ESP32 précompilées de Bruce n'a que TLS 1.2 → « Connexion PRIM echouee
+  (-1) », erreur mbedTLS -30592. Le simulateur marche car le PC négocie TLS 1.3.
+- Solution choisie par l'utilisateur : recompiler ces bibliothèques avec
+  `CONFIG_MBEDTLS_SSL_PROTO_TLS1_3=y` (pioarduino « HybridCompile », `custom_sdkconfig`).
+  Mise en place : `scripts/tls13libs/` (projet séparé lancé par `build.ps1` tant que les
+  bibliothèques installées n'ont pas TLS 1.3) + `patches/0004` (même `custom_sdkconfig` côté Bruce,
+  pour que la plateforme garde ces bibliothèques). PlatformIO figé en 6.1.19 (`setup.ps1`).
+- **Pas encore abouti** : 4 tentatives, chaque échec corrigé (SCons en conflit → PlatformIO
+  6.1.19 ; filtre de sources de Bruce → projet séparé ; `esp-modbus` récent → réglage
+  `CONFIG_FMB_MASTER_MAX_API_BLOCKING_TIME_MS=10000`). La 5e tentative a été interrompue. Il peut
+  rester d'autres composants récents à régler de la même façon (lire l'erreur, ajouter le réglage
+  dans **les deux** `custom_sdkconfig`, identiques au caractère près).
+- Ensuite : vérifier la taille (app ≤ 4,44 Mo), flasher, tester RER B Châtelet avec les logs série
+  (`[idfm]` : code HTTP, erreur TLS, mémoire libre). Plan B si l'échec persiste : wolfSSL dans
+  l'app, ou relais TLS (voir l'historique de la décision dans ce fichier).
+- Lignes manquantes sur l'appareil : envoyer le référentiel dans LittleFS avec
+  `scripts/upload_webui.py <IP>` (WebUI de Bruce démarré, PC sur le même réseau que le module).
 
 ## Fait
 - Initialisation du dépôt : consignes IA (`CLAUDE.md`), README, `.gitignore`.

@@ -97,7 +97,31 @@ Get-ChildItem (Join-Path $Root 'patches') -Filter *.patch -ErrorAction SilentlyC
     Write-Host "==> Applied: $($_.Name)"
 }
 
-# 3. PlatformIO
+# 3. Arduino-ESP32 libraries with TLS 1.3 (the PRIM API refuses TLS 1.2): rebuilt once by a
+# separate project, see scripts\tls13libs\platformio.ini.
+if (-not $Monitor) {
+    $libsSdk = Join-Path $env:PLATFORMIO_CORE_DIR 'packages\framework-arduinoespressif32-libs\esp32s3\sdkconfig'
+    $libsPrj = Join-Path $ToolsDir 'tls13libs'
+    $hasTls13 = { (Test-Path $libsSdk) -and (Select-String -Path $libsSdk -Pattern '^CONFIG_MBEDTLS_SSL_PROTO_TLS1_3=y' -Quiet) }
+    if (-not (& $hasTls13)) {
+        Write-Host '==> Rebuilding the Arduino-ESP32 libraries with TLS 1.3 (once, long)'
+        New-Item -ItemType Directory -Force (Join-Path $libsPrj 'src') | Out-Null
+        Copy-Item (Join-Path $PSScriptRoot 'tls13libs\src\main.cpp') (Join-Path $libsPrj 'src') -Force
+        $ini = (Get-Content -Raw (Join-Path $PSScriptRoot 'tls13libs\platformio.ini')).Replace('__BRUCE__', $Bruce.Replace('\', '/'))
+        [IO.File]::WriteAllText((Join-Path $libsPrj 'platformio.ini'), $ini, (New-Object Text.UTF8Encoding $false))
+        $ErrorActionPreference = 'Continue'
+        # The platform ends with a child `pio.exe run` (blocked here): only the copied libraries matter.
+        & $Py -m platformio run -d $libsPrj -e tls13libs
+        $ErrorActionPreference = 'Stop'
+        if (-not (& $hasTls13)) { throw 'TLS 1.3 libraries were not installed (see the output above).' }
+    }
+    # Bruce's env has the same custom_sdkconfig (patches\0004): with this file (hash of it) the
+    # platform keeps the rebuilt libraries instead of reinstalling or recompiling them.
+    $defaults = Join-Path $libsPrj 'sdkconfig.defaults'
+    if (Test-Path $defaults) { Copy-Item $defaults (Join-Path $Bruce 'sdkconfig.defaults') -Force }
+}
+
+# 4. PlatformIO
 $pioArgs = @('run', '-d', $Bruce, '-e', $Env)
 if ($Clean)   { $pioArgs += @('-t', 'clean') }
 if ($Upload)  { $pioArgs += @('-t', 'upload') }
