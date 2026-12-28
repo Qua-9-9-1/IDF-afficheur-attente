@@ -153,8 +153,9 @@ struct SpiRamAllocator : ArduinoJson::Allocator {
 SpiRamAllocator s_jsonAllocator;
 
 // Small read buffer in front of the TLS stream: ArduinoJson reads byte per
-// byte, which is slow on WiFiClientSecure. Only reads what is available so
-// that the last refill never waits for the socket timeout.
+// byte, which is slow on WiFiClientSecure. Bulk-reads what is already
+// decrypted; when nothing is, waits for the next TLS record while the
+// connection is open (the server closes it after the body: HTTP/1.0).
 class BufferedReader {
 public:
     explicit BufferedReader(Client &client) : _client(client) {}
@@ -180,16 +181,33 @@ private:
     bool fill() {
         _pos = 0;
         _len = 0;
-        int avail = _client.available();
-        if (avail > 0) { // non-blocking bulk read of what is already decrypted
-            int n = _client.read(_buf, std::min(static_cast<size_t>(avail), sizeof(_buf)));
-            _len = n > 0 ? static_cast<size_t>(n) : 0;
-        } else {
-            _len = _client.readBytes(_buf, 1); // waits up to the client timeout
+        uint32_t start = millis();
+        for (;;) {
+            int avail = _client.available();
+            if (avail > 0) { // non-blocking bulk read of what is already decrypted
+                int n = _client.read(_buf, std::min(static_cast<size_t>(avail), sizeof(_buf)));
+                _len = n > 0 ? static_cast<size_t>(n) : 0;
+                break;
+            }
+#ifdef IDFM_SIMULATOR
+            break; // in-memory body: nothing available means the end
+#else
+            // NetworkClientSecure::read() and readBytes() return at once (-1 / 0) when no
+            // record is decrypted yet: they never wait. Without this loop the JSON was cut
+            // mid-response whenever the next TLS record had not arrived ("IncompleteInput").
+            if (!_client.connected() || millis() - start >= kHttpTimeoutMs) break;
+            delay(2);
+#endif
         }
+        _total += _len;
         return _len > 0;
     }
 
+public:
+    size_t total() const { return _total; } // bytes received so far (diagnostics)
+
+private:
+    size_t _total = 0;
     Client &_client;
     uint8_t _buf[512];
     size_t _len = 0;
@@ -298,6 +316,7 @@ int primGetJson(const String &url, JsonDocument &doc, const JsonDocument &filter
         if (code < 0) error += " (" + String(code) + ")";
         // Bruce builds with CORE_DEBUG_LEVEL=1 (log_w is compiled out): print to the serial port.
         Serial.printf("[idfm] PRIM GET failed: %d %s\n", code, code < 0 ? http.errorToString(code).c_str() : "");
+        Serial.printf("[idfm]   URL %s\n", url.c_str()); // the API key is a header, not in the URL
 #ifndef IDFM_SIMULATOR
         if (code < 0) {
             char tls[96] = "";
@@ -313,12 +332,18 @@ int primGetJson(const String &url, JsonDocument &doc, const JsonDocument &filter
     }
 
     BufferedReader reader(http.getStream());
+    uint32_t t0 = millis();
     DeserializationError err = deserializeJson(
         doc, reader, DeserializationOption::Filter(filter), DeserializationOption::NestingLimit(20)
     );
     http.end();
     if (err) {
-        log_w("PRIM JSON error: %s", err.c_str());
+        // Bruce builds with CORE_DEBUG_LEVEL=1 (log_w is compiled out): print to the serial port.
+        Serial.printf(
+            "[idfm] PRIM JSON error: %s after %u bytes, %lu ms\n", err.c_str(), (unsigned)reader.total(),
+            (unsigned long)(millis() - t0)
+        );
+        Serial.printf("[idfm]   URL %s\n", url.c_str());
         error = err == DeserializationError::NoMemory ? "Memoire insuffisante" : "Reponse PRIM illisible";
         return -2;
     }
