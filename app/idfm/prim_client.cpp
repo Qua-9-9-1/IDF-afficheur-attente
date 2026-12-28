@@ -481,7 +481,9 @@ bool readConfigFile() {
     int refresh = doc["refreshSeconds"] | 60;
     // Short checks are the intended use: 10 s minimum (each refresh = 1 API request).
     s_refreshSeconds = static_cast<uint16_t>(std::max(10, std::min(3600, refresh)));
-    s_apiKey = key;
+    // The app may run a fetch in a background task that reads s_apiKey: only reassign it (which
+    // frees the old buffer) when the key really changed.
+    if (s_apiKey != key) s_apiKey = key;
     return true;
 }
 } // namespace

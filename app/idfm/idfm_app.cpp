@@ -19,7 +19,7 @@ namespace {
 
 // Traffic messages change rarely: fetch them once every N departure fetches (saves API quota).
 constexpr uint8_t MESSAGES_EVERY_N_FETCHES = 5;
-// A click forces a refresh, but not more often than this (API quota, and each fetch blocks).
+// A click forces a refresh, but not more often than this (API quota).
 constexpr uint32_t MIN_MANUAL_REFRESH_MS = 10000;
 
 // Drops encoder steps accumulated while a board was shown: Bruce's next menu would apply
@@ -30,33 +30,58 @@ void flushEncoder() {
 #endif
 }
 
-#ifndef IDFM_SIMULATOR
-// Bruce's input task clears unread key flags after ~75 ms, so a press of the back button made
-// during a blocking network call would be lost. This short-lived task latches it meanwhile.
-class EscLatch {
-public:
-    EscLatch() { xTaskCreate(&EscLatch::run, "idfmEsc", 2048, this, 2, &task_); }
-    ~EscLatch() {
-        if (task_) vTaskDelete(task_);
-    }
-    bool pressed() const { return pressed_; }
+// ---------------------------------------------------------------------------------------
+// Background fetch: a refresh (NTP, HTTPS, JSON) blocks for seconds, up to tens of seconds on
+// a poor network. It runs in its own FreeRTOS task so the board keeps animating and the back
+// button leaves at once. At most one fetch runs at a time (prim_client state is shared): a
+// fetch abandoned by leaving the board finishes in the background and is reaped later.
+// ---------------------------------------------------------------------------------------
+struct FetchJob {
+    Line query;          // line sent to PRIM (empty id: every line of the stop)
+    Line line;           // line chosen by the user
+    Stop stop;
+    bool withMessages;   // also fetch the traffic messages
+    BoardData result;    // starts as a copy of the board data: a failure keeps the old departures
+    bool messagesOk = false;
+    volatile bool done = false; // set last by the worker; the job is then owned by the UI again
+};
 
-private:
-    static void run(void *self) {
-        EscLatch *latch = static_cast<EscLatch *>(self);
-        for (;;) {
-            if (EscPress) latch->pressed_ = true;
-            vTaskDelay(pdMS_TO_TICKS(5));
-        }
-    }
-    TaskHandle_t task_ = nullptr;
-    volatile bool pressed_ = false;
-};
-#else
-struct EscLatch { // simulator: key presses are queued, nothing is lost
-    bool pressed() const { return false; }
-};
+FetchJob *g_job = nullptr; // running or finished, not yet collected
+bool g_jobMine = false;    // g_job was started by the board currently shown
+
+void runFetch(FetchJob &job) {
+    primFetchDepartures(job.query, job.stop, job.result);
+    job.result.line = job.line; // primFetchDepartures() copies the query line
+    if (job.withMessages) job.messagesOk = primFetchTrafficMessages(job.line, job.result);
+    job.done = true;
+}
+
+#ifndef IDFM_SIMULATOR
+void fetchTask(void *arg) {
+    runFetch(*static_cast<FetchJob *>(arg));
+    vTaskDelete(nullptr);
+}
 #endif
+
+// Starts a fetch (synchronous in the simulator, or if the task cannot be created).
+void startFetch(FetchJob *job) {
+    g_job = job;
+    g_jobMine = true;
+#ifndef IDFM_SIMULATOR
+    // HTTPS (mbedTLS) and ArduinoJson need a large stack.
+    if (xTaskCreate(fetchTask, "idfmFetch", 16384, job, 1, nullptr) == pdPASS) return;
+    log_w("idfm: fetch task not created, fetching synchronously");
+#endif
+    runFetch(*job);
+}
+
+// Frees a finished fetch left behind by a board the user already left.
+void reapAbandonedFetch() {
+    if (g_job && !g_jobMine && g_job->done) {
+        delete g_job;
+        g_job = nullptr;
+    }
+}
 
 // Short blocking message screen, dismissed by any key.
 void showMessage(const char *title, const String &line1, const String &line2 = "") {
@@ -138,6 +163,23 @@ void resolveLines(BoardData &data) {
 //   encoder: scroll departures · click: force refresh · Esc: back
 void runBoard(const Line &line, const Stop &stop) {
     const BoardRenderer &board = rendererFor(line.mode);
+
+    // A fetch left running by the previous board still uses the PRIM client: let it finish
+    // (seconds at most) before reloading the configuration. Esc still goes back.
+    g_jobMine = false;
+    if (g_job && !g_job->done) {
+        drawMainBorderWithTitle("IDFM Board");
+        tft.setTextColor(bruceConfig.priColor, bruceConfig.bgColor);
+        tft.setTextSize(FP);
+        tft.setCursor(10, 40);
+        tft.print("Requete precedente en cours...");
+        while (!g_job->done) {
+            if (check(EscPress)) return;
+            delay(20);
+        }
+    }
+    reapAbandonedFetch();
+
     if (!primLoadConfig()) {
         showMessage("IDFM Board", primConfigError(), "SD ou LittleFS: " PRIM_CONFIG_PATH);
         return;
@@ -167,24 +209,33 @@ void runBoard(const Line &line, const Stop &stop) {
     board.draw(data, primNow(), scroll); // "Chargement..." state
 
     while (true) {
-        if ((int32_t)(millis() - nextFetchMs) >= 0) {
-            bool escDuringFetch;
-            {
-                EscLatch latch; // the fetch blocks for seconds: do not lose the back button
-                primFetchDepartures(query, stop, data);
-                data.line = line; // primFetchDepartures() copies the query line
-                if (board.allLines) resolveLines(data);
-                if (fetchCount++ % MESSAGES_EVERY_N_FETCHES == 0) primFetchTrafficMessages(line, data);
-                escDuringFetch = latch.pressed();
-            }
-            if (escDuringFetch) break;
+        // Start a refresh in the background when due (one at a time).
+        if (!g_job && (int32_t)(millis() - nextFetchMs) >= 0) {
+            FetchJob *job = new FetchJob();
+            job->query = query;
+            job->line = line;
+            job->stop = stop;
+            job->withMessages = fetchCount++ % MESSAGES_EVERY_N_FETCHES == 0;
+            job->result = data;
+            startFetch(job);
+        }
+        // Collect a finished refresh.
+        if (g_job && g_jobMine && g_job->done) {
+            BoardData &r = g_job->result;
+            data.departures = std::move(r.departures);
+            data.fetchedAt = r.fetchedAt;
+            data.error = r.error;
+            if (g_job->messagesOk) data.messages = std::move(r.messages);
+            delete g_job;
+            g_job = nullptr;
+            if (board.allLines) resolveLines(data);
             board.draw(data, primNow(), scroll);
             scroll = board.scrollShown();
             lastFetchMs = millis();
             nextFetchMs = lastFetchMs + periodMs;
         }
 
-        if (check(EscPress)) break;
+        if (check(EscPress)) break; // a running fetch is abandoned (reaped by the next board)
         if (check(NextPress)) {
             const size_t items = board.itemCount ? board.itemCount() : data.departures.size();
             if (scroll + board.visibleRows < items) scroll++;
@@ -195,13 +246,15 @@ void runBoard(const Line &line, const Stop &stop) {
             board.draw(data, primNow(), scroll);
             scroll = board.scrollShown();
         } else if (check(SelPress)) {
-            if (millis() - lastFetchMs >= MIN_MANUAL_REFRESH_MS) nextFetchMs = millis(); // manual refresh
+            if (!g_job && millis() - lastFetchMs >= MIN_MANUAL_REFRESH_MS) nextFetchMs = millis(); // manual refresh
         }
 
         board.tick(data, primNow());
         previousMillis = millis(); // a board is meant to be watched: keep Bruce from dimming it
         delay(20);
     }
+    g_jobMine = false; // a fetch still running is abandoned: reaped by the next board
+    reapAbandonedFetch();
     board.release();
     flushEncoder();
 }
