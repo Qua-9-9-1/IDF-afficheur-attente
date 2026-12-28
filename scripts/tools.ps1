@@ -11,6 +11,9 @@
 $Root     = Split-Path -Parent $PSScriptRoot
 $ToolsDir = Join-Path $Root '.tools'
 $PythonVersion = '3.12.10'
+# pip (and PlatformIO, which calls pip) caches downloads in %LOCALAPPDATA%\pip by default:
+# keep that cache in the repo too.
+$env:PIP_CACHE_DIR = Join-Path $ToolsDir 'pip-cache'
 
 # Windows PowerShell 5.1 turns any stderr line of a native tool into a terminating error under
 # 'Stop': scripts use 'Continue' and check native exit codes with Assert-Exit.
