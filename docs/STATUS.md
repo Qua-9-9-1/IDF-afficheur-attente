@@ -1,15 +1,20 @@
 # État d'avancement
 
-_Dernière mise à jour : 2026-11-16_
+_Dernière mise à jour : 2026-12-28_
+
+**En bref** : les 5 modes (RER, métro, Transilien, tram, bus) sont sur `main`, validés dans le
+simulateur avec l'API réelle. **Le firmware complet n'a encore jamais été compilé depuis `main`
+ni testé sur l'appareil.** Procédure de test : `docs/APPAREIL.md`.
 
 ## Fait
 - Initialisation du dépôt : consignes IA (`CLAUDE.md`), README, `.gitignore`.
 - Sous-module Bruce + scripts de toolchain (`scripts/setup.ps1`, `scripts/build.ps1`).
   Toolchain validée : le firmware complet compile (branche `feature-bruce-sdk-toolchain`).
 - Squelette de l'app `app/idfm` branché dans le menu « Others » de Bruce via `patches/`.
-- **RER (branche `feature/rer-board`) — compile, pas encore testé sur l'appareil :**
+- **RER (développé sur `feature/rer-board`, fusionné dans `main`) — compilait sur sa branche,
+  pas encore testé sur l'appareil :**
   - `idfm_model.h` : modèle commun (ligne, arrêt, départ, données du panneau).
-  - `prim_client.*` : config SD, `stop-monitoring` + `general-message`, parsing ArduinoJson
+  - `prim_client.*` : config SD (repli LittleFS), `stop-monitoring` + `general-message`, parsing ArduinoJson
     filtré, horloge UTC propre au module (NTP privé, l'horloge de Bruce n'est pas touchée),
     données fictives. Détails : `docs/IDFM_API.md`.
   - `referential.*` + `scripts/gen_referential.py` : lignes/arrêts RER générés depuis l'open
@@ -58,6 +63,18 @@ _Dernière mise à jour : 2026-11-16_
   PlatformIO + toolchains, workspace de build, dépendances du simulateur. Anciennes installations
   machine supprimées le 2026-11-16 (`~/.platformio`, `%LOCALAPPDATA%\idfm`, Python 3.12 winget).
 
+## Relecture de code (2026-12-28, rien corrigé encore)
+Lecture seule, sans compiler. Aucun plantage bloquant trouvé. À corriger avant/pendant le premier test sur l'appareil :
+- **Build** : jonction `bruce/src/modules/idfm` du checkout `C:\dev\…` cassée (pointe vers l'ancien
+  dossier OneDrive) et `build.ps1` ne la recrée pas ; patchs en CRLF (marche seulement avec
+  `core.autocrlf=true`) ; l'espace dans « New folder » peut casser le `patch.py` de Bruce.
+- **Interface** : Échap depuis la liste des lignes quitte toute l'app (`loopOptions` appelé une seule
+  fois) ; touches perdues pendant une requête ; `RotaryNetSteps` jamais vidé (le menu saute en sortie
+  de panneau) ; l'écran s'assombrit puis s'éteint sur le panneau (veille de Bruce).
+- **Données** : passages sans heure de départ (heure d'arrivée seule) ignorés → panneaux bus vides
+  chez certains transporteurs ; NTP retenté à chaque rafraîchissement s'il est bloqué (≈ 4 s de gel) ;
+  `setInsecure()` (pas de vérification TLS).
+
 ## Décisions
 | Sujet | Décision |
 |---|---|
@@ -65,24 +82,24 @@ _Dernière mise à jour : 2026-11-16_
 | Branches | `main` + `feature/*` |
 | Toolchain | Tout dans `.tools/` (ignoré par git), rien installé sur la machine |
 | Simulation | WebAssembly dans le navigateur (le poste bloque les `.exe` compilés localement) |
-| Clé API | Lue sur la SD (`/idfm/config.json`), jamais commitée |
+| Clé API | Lue dans `/idfm/config.json` (SD, sinon LittleFS interne), jamais commitée |
 | Licence | AGPL-3.0 (imposée par Bruce si on distribue le firmware) — à confirmer |
 
 ## À faire (prochaines étapes)
-1. **Utilisateur** : créer un compte PRIM et générer une clé API ; la mettre dans
-   `sd/idfm/config.json` (ignoré par git) et tester dans le simulateur (`.\scripts\sim.ps1`) ;
-   essayer d'abord `STIF:StopArea:SP:45102:` = Châtelet - Les Halles.
-2. Valider le build firmware 100 % local depuis un dépôt à chemin court (`C:\dev\…`), puis
-   flasher : copier `sd/idfm/*` sur la carte SD (`/idfm/`).
+1. Corriger les points de la relecture du 2026-12-28 (ci-dessus), surtout la jonction cassée
+   et le retour arrière qui quitte l'app.
+2. Compiler le firmware depuis `main` dans un dépôt à chemin court **sans espace**
+   (`C:\dev\idfm`), flasher, puis tester sur l'appareil (`docs/APPAREIL.md`). Pas de carte SD
+   nécessaire : `config.json` peut aller dans LittleFS via le WebUI de Bruce.
 3. Photos de vrais panneaux RER → `docs/reference/photos/` pour valider couleurs, en-tête,
    règle « < 1 min » / bascule en HH:MM (points marqués « de mémoire » dans `RER.md`).
 4. Vérifier le quota PRIM réel (≈ 1000 req/jour ?) ; `refreshSeconds` par défaut passé à 90.
-5. Autres modes : métro, Transilien, tram, bus (le générateur gère déjà `--modes`).
 
 ## Pièges de la toolchain (déjà gérés par `scripts/build.ps1`)
 - **Chemins > 260 caractères** : certains fichiers de bibliothèques sont à ~190 caractères sous
   `libdeps` → le dépôt doit être à un chemin court (≤ ~60 caractères, ex. `C:\dev\idfm`) ;
-  `build.ps1` avertit sinon. Les worktrees Orca (`…\orca\workspaces\…`) sont trop profondes pour
+  `build.ps1` avertit sinon. Éviter aussi les espaces (« New folder ») : le `patch.py` de Bruce
+  ne met pas les chemins entre guillemets. Les worktrees Orca (`…\orca\workspaces\…`) sont trop profondes pour
   le firmware (le simulateur n'est pas concerné). Workspace PlatformIO : `.tools\w` (nom court),
   `bruce/.pio` en est une jonction (les scripts de Bruce codent en dur `.pio/libdeps`).
 - **`.exe` compilés localement bloqués** par la sécurité du poste (« Access is denied » ; ni
@@ -102,4 +119,6 @@ _Dernière mise à jour : 2026-11-16_
 - Premier build ≈ 20 min (téléchargements + compilation complète) ; ensuite incrémental.
 
 ## Questions ouvertes
-- Modèle exact : T-Embed CC1101 « Plus » utilise-t-il bien l'env Bruce `lilygo-t-embed-cc1101` ?
+- Modèle exact : T-Embed CC1101 « Plus » → env Bruce `lilygo-t-embed-cc1101` (Bruce gère le Plus
+  dans ce même env, cf. `interface.cpp`) — à confirmer au premier flash. T-Embed sans CC1101 →
+  env `lilygo-t-embed`.

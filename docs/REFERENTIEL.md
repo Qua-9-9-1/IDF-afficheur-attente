@@ -6,7 +6,8 @@ parcours, chacun avec le `MonitoringRef` à passer à l'API PRIM « Prochains pa
 
 **Choix retenu** : un générateur hors ligne (`scripts/gen_referential.py`, Python 3.10+,
 bibliothèque standard uniquement) télécharge les données ouvertes IDFM et produit de petits
-fichiers JSON à copier sur la carte SD (`/idfm/`). Le firmware les lit avec ArduinoJson
+fichiers JSON à copier dans `/idfm/` sur la carte SD ou, à défaut, dans la mémoire interne
+LittleFS (voir `docs/APPAREIL.md`). Le firmware les lit avec ArduinoJson
 (`app/idfm/referential.cpp`). Pas d'appel réseau pour naviguer dans les menus, pas de clé API
 nécessaire pour générer.
 
@@ -337,7 +338,7 @@ bus, seulement avec `--verbose`.
   ligne ne répond jamais par quai, passer T11 en zone d'arrêt.
 - Bus : l'ordre des arrêts est approximatif pour les lignes dont les deux sens empruntent des rues
   différentes (ex. 72 le long des quais) : les arrêts d'un seul sens sont insérés en blocs.
-- Bus : 7 Mo et ~1 900 fichiers sur la SD (et dans git). Si c'est trop, `--lines` permet de
+- Bus : 7 Mo et ~1 900 fichiers sur la SD (pas dans git : `sd/idfm/bus/` est ignoré). Si c'est trop, `--lines` permet de
   générer un sous-ensemble ; la sélection fonctionne avec n'importe quel sous-ensemble.
 - Taille mémoire sur l'appareil non mesurée : `lines_bus.json` est lu en flux, mais
   `idfmLoadLines(Bus, …)` (utilisé par la démo) construit encore ~1 900 `Line` (~80 Ko).

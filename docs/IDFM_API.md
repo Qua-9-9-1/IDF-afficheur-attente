@@ -52,7 +52,7 @@ Siri.ServiceDelivery.StopMonitoringDelivery[]
     .VehicleJourneyName[0].value   (repli pour le numéro de train)
     .MonitoredCall
       .ExpectedDepartureTime / .AimedDepartureTime   (absents pour un train terminus)
-      .ExpectedArrivalTime / .AimedArrivalTime        (repli)
+      .ExpectedArrivalTime / .AimedArrivalTime        (voir remarque ci-dessous)
       .DepartureStatus / .ArrivalStatus  onTime | early | delayed | cancelled | missed |
                                          notExpected | departed | arrived | noReport
       .VehicleAtStop                 booléen → « À quai »
@@ -61,6 +61,10 @@ Siri.ServiceDelivery.StopMonitoringDelivery[]
 ```
 
 Remarques :
+- Un passage **sans heure de départ mais avec une heure d'arrivée** est actuellement ignoré
+  par le client (traité comme un véhicule terminus, ex. trains arrivant à Saint-Lazare). Limite
+  connue : certains transporteurs de bus ne publient que l'heure d'arrivée aux arrêts
+  intermédiaires → panneau vide (à corriger : n'ignorer que si la destination est l'arrêt).
 - Métro et la plupart des bus n'ont pas d'horaire théorique (`Aimed*`) : pas de calcul de
   retard possible, seulement l'heure estimée.
 - Correspondance des statuts dans le client : `cancelled`/`missed`/`notExpected` →
@@ -98,8 +102,11 @@ GET https://prim.iledefrance-mobilites.fr/marketplace/general-message?LineRef=ST
 | A | `C01742` | confirmé (URLs RATP `ITIV_IDFM_C01742_…`) |
 | B | `C01743` | confirmé (exemple doc PRIM) |
 | C | `C01727` | confirmé (exemple doc PRIM) |
-| D | `C01728` | **(à confirmer via le référentiel des lignes)** |
-| E | `C01729` | **(à confirmer via le référentiel des lignes)** |
+| D | `C01728` | confirmé (référentiel open data IDFM, `sd/idfm/lines.json`) |
+| E | `C01729` | confirmé (référentiel open data IDFM, `sd/idfm/lines.json`) |
+
+Toutes les autres lignes (métro, Transilien, tram, bus) : voir `sd/idfm/lines*.json` et
+`docs/REFERENTIEL.md`.
 
 ## Heure
 Bruce écrit l'heure **locale** dans l'horloge système (epoch décalé de `tmz`/`dst`) et ne
@@ -108,6 +115,10 @@ d'état. Le client garde donc sa propre référence UTC (NTP privé `pool.ntp.or
 UDP dédié, sinon `ResponseTimestamp`/en-tête `Date` de PRIM) et convertit en heure de Paris
 avec les règles UE (CET/CEST) sans toucher à l'horloge système.
 
+## Sécurité
+La connexion HTTPS ne vérifie pas le certificat du serveur (`setInsecure()`) : à remplacer par
+le certificat racine de PRIM (`setCACert`) pour protéger la clé sur un réseau non sûr.
+
 ## Référentiels utiles
-- Référentiel des lignes et arrêts (jeux de données PRIM / data.iledefrance-mobilites.fr)
-  pour construire les listes mode → ligne → arrêt (jeu « arrêts et lignes associées »).
+- Lignes et arrêts : générés hors ligne depuis l'open data IDFM par
+  `scripts/gen_referential.py` → voir `docs/REFERENTIEL.md`.

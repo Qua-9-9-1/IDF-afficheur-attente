@@ -33,7 +33,8 @@ bruce/               Sous-module git : firmware Bruce upstream, épinglé (NE PA
 patches/             Patchs appliqués à Bruce pour y brancher l'app (entrée de menu…)
 scripts/             setup.ps1 (toolchain), build.ps1 (firmware), sim.ps1 (simulateur), tools.ps1 (commun)
 sim/                 Simulateur navigateur : couches Arduino/Bruce imitées + WebAssembly + serveur local
-docs/                STATUS.md (avancement), IDFM_API.md (notes API), références visuelles
+docs/                STATUS.md (avancement), APPAREIL.md (test sur l'appareil), IDFM_API.md (notes API),
+                     REFERENTIEL.md (lignes/arrêts), reference/ (design des panneaux)
 .tools/              (ignoré par git) TOUS les outils installés : Python portable, PlatformIO, builds
 ```
 
@@ -68,8 +69,8 @@ de Bruce doit passer par un fichier dans `patches/`.
   utilisation de `tft`, `bruceConfig`, `loopOptions`, `check(SelPress)`… plutôt que
   réinventer l'UI/les entrées).
 - Identifiants et commentaires de code en anglais ; documentation projet en français.
-- **Aucun secret commité** : la clé API PRIM est lue à l'exécution depuis la carte SD
-  (`/idfm/config.json`) — jamais en dur. `secrets*`, `*.local.*` sont dans `.gitignore`.
+- **Aucun secret commité** : la clé API PRIM est lue à l'exécution dans `/idfm/config.json`
+  (carte SD, sinon mémoire interne LittleFS) — jamais en dur. `secrets*`, `*.local.*` sont dans `.gitignore`.
 
 ## Commandes
 
